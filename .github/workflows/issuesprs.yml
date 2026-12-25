@@ -1,9 +1,5 @@
 name: Label issues and PRs
 on:
-  issues:
-    types: [opened]
-  pull_request_target:
-    types: [opened]
   workflow_dispatch:
     inputs:
       number:
@@ -16,31 +12,44 @@ permissions:
   contents: read
 jobs:
   label:
-    # pull_request_target runs this file and the script as they are on main; the PR's own code is
-    # never checked out or run. The federation rule only accepts this file on main.
-    if: ${{ !endsWith(github.actor, '[bot]') }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      NUMBER: ${{ inputs.number || github.event.issue.number || github.event.pull_request.number }}
+      REPO: fran-cap/OpenBA
+      NUMBER: ${{ inputs.number }}
       ANTHROPIC_FEDERATION_RULE_ID: fdrl_019GYXWSqnXFLFBkG95tFMoB
       ANTHROPIC_ORGANIZATION_ID: fe679033-d7d7-4657-b606-c4fc51be726e
       ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01Tt8tPb8rqvahzLqxwAVTuY
       ANTHROPIC_WORKSPACE_ID: wrkspc_01CFUptY7CByEfcE8TfYMXXF
       ANTHROPIC_IDENTITY_TOKEN_FILE: /tmp/anthropic-jwt
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .github/scripts
-          persist-credentials: false
       - name: Fetch the GitHub OIDC token
         run: |
           curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" \
             | jq -r .value > "$ANTHROPIC_IDENTITY_TOKEN_FILE"
-      - name: Pick and apply labels
+          echo "JWT_LEN=$(wc -c < $ANTHROPIC_IDENTITY_TOKEN_FILE)"
+          cut -d. -f2 "$ANTHROPIC_IDENTITY_TOKEN_FILE" | base64 -d 2>/dev/null; echo
+      - name: Exchange
         run: |
-          pip install --quiet anthropic==2.1.0
-          python3 .github/scripts/label_item.py
+          python3 - <<'PY'
+          import os, json, urllib.request
+          jwt = open(os.environ["ANTHROPIC_IDENTITY_TOKEN_FILE"]).read().strip()
+          body = {
+            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            "assertion": jwt,
+            "federation_rule_id": os.environ["ANTHROPIC_FEDERATION_RULE_ID"],
+            "organization_id": os.environ["ANTHROPIC_ORGANIZATION_ID"],
+            "service_account_id": os.environ["ANTHROPIC_SERVICE_ACCOUNT_ID"],
+            "workspace_id": os.environ["ANTHROPIC_WORKSPACE_ID"],
+          }
+          req = urllib.request.Request("https://api.anthropic.com/v1/oauth/token",
+              data=json.dumps(body).encode(),
+              headers={"content-type":"application/json","anthropic-beta":"oidc-federation-2026-04-01"})
+          try:
+              r = urllib.request.urlopen(req)
+              print("STATUS", r.status)
+              print(r.read().decode())
+          except Exception as e:
+              print("ERR", e, getattr(e, 'read', lambda: b'')().decode())
+          PY
