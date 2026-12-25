@@ -1,0 +1,10 @@
+name: PRT min
+on: pull_request_target
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - run: echo HELLO
